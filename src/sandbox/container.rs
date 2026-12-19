@@ -347,6 +347,42 @@ fn git_private_state_dir(worktree: &Path, state_root: Option<&Path>) -> Result<P
     Ok(path)
 }
 
+/// Overlay `sandbox.private_paths` with host-side directories owned by workmux,
+/// so artifacts the container produces (e.g. Linux `node_modules` binaries)
+/// never land in the shared worktree. One directory per target path, so each
+/// worktree keeps its own.
+fn push_private_path_mounts(
+    args: &mut Vec<String>,
+    config: &SandboxConfig,
+    worktree_root: &Path,
+    state_root: Option<&Path>,
+) -> Result<()> {
+    let targets =
+        crate::sandbox::private_paths::expand_private_paths(worktree_root, config.private_paths())?;
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let root = match state_root {
+        Some(root) => root.to_path_buf(),
+        None => crate::xdg::state_dir()?.join("container"),
+    };
+    for target in targets {
+        let canonical = target.canonicalize()?;
+        let source = root.join(format!(
+            "private-{}",
+            crate::sandbox::pi::path_hash(&canonical)
+        ));
+        std::fs::create_dir_all(&source)?;
+        args.push("--mount".to_string());
+        args.push(format!(
+            "type=bind,source={},target={}",
+            source.display(),
+            target.display()
+        ));
+    }
+    Ok(())
+}
+
 fn collect_worktree_git_pointers(worktree: &Path) -> Result<Vec<PathBuf>> {
     fn visit(dir: &Path, pointers: &mut Vec<PathBuf>) -> Result<()> {
         for entry in std::fs::read_dir(dir)? {
@@ -1063,6 +1099,7 @@ fn build_docker_run_args_inner(
     }
 
     add_git_metadata_boundary(&mut args, runtime, worktree_root, state_root)?;
+    push_private_path_mounts(&mut args, config, worktree_root, state_root)?;
 
     // Mask configured files out of the worktree mounts by bind-mounting
     // /dev/null over them. Must come AFTER the worktree AND main-worktree
@@ -1923,6 +1960,54 @@ mod tests {
             "expected /dev/null mount for .env, got: {:?}",
             args
         );
+    }
+
+    #[test]
+    fn test_private_paths_mount_host_state_dir_over_targets() {
+        let worktree = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        for d in ["node_modules", "web/node_modules", "web/a/node_modules"] {
+            std::fs::create_dir_all(worktree.path().join(d)).unwrap();
+        }
+        let mut config = test_sandbox_config(vec![]);
+        config.private_paths = Some(vec!["node_modules".into(), "web/**/node_modules".into()]);
+
+        let args = build_docker_run_args_with_state_dir(
+            "claude",
+            &config,
+            "claude",
+            worktree.path(),
+            worktree.path(),
+            &[],
+            None,
+            false,
+            state.path(),
+        )
+        .unwrap();
+
+        let mounts: Vec<&String> = args
+            .iter()
+            .filter(|a| a.contains(&format!("source={}/private-", state.path().display())))
+            .collect();
+        assert_eq!(mounts.len(), 3, "{args:?}");
+        for target in ["node_modules", "web/node_modules", "web/a/node_modules"] {
+            let target = worktree.path().join(target);
+            assert!(
+                mounts
+                    .iter()
+                    .any(|m| m.ends_with(&format!("target={}", target.display()))),
+                "missing mount for {}",
+                target.display()
+            );
+            assert!(target.is_dir());
+        }
+    }
+
+    #[test]
+    fn test_private_paths_unset_adds_no_mounts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let args = test_build_args(tmp.path(), &test_sandbox_config(vec![]));
+        assert!(!args.iter().any(|a| a.contains("private-")));
     }
 
     #[test]

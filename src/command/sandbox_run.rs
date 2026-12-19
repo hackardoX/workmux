@@ -343,7 +343,13 @@ fn run_lima(
     let user_command = command.join(" ");
 
     let final_command = toolchain::wrap_command(&user_command, &detected);
-    let full_command = format!("{exports}; {final_command}");
+    let private_targets = crate::sandbox::private_paths::expand_private_paths(
+        worktree,
+        config.sandbox.private_paths(),
+    )?;
+    let private =
+        crate::sandbox::private_paths::lima_overlay_script(&private_targets).unwrap_or_default();
+    let full_command = format!("{exports}; {private}{final_command}");
 
     lima_cmd.arg("--");
     lima_cmd.arg("eval");

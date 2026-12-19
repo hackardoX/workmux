@@ -32,6 +32,25 @@ Paths starting with `~` are expanded to the user's home directory. When `guest_p
 
 **Note:** Apple Container only supports directory mounts. Individual file paths in `extra_mounts` will fail with Apple Container.
 
+## Private paths
+
+The project is mounted into the Linux guest at the same path as on the host, so platform-specific files such as native `node_modules` binaries are shared. A `pnpm install` in the sandbox would replace the macOS binaries with Linux ones. `private_paths` overlays a guest-private directory on matching paths so the sandbox keeps its own copy:
+
+```yaml
+sandbox:
+  private_paths:
+    - node_modules
+    - web/**/node_modules
+```
+
+- Paths are relative to the worktree root. `*` and a single `**` (any depth) are allowed in the parent part; the last component is literal. `*` and `**` skip `.git`, `node_modules` and symlinks.
+- Only directories that already exist are overlaid; nothing is created on the host. In a fresh worktree, run the first install on the host or list the paths again once they exist. Matches are resolved each time a session starts, so worktrees created later are covered.
+- Each worktree path gets its own backing directory and needs its own install inside the sandbox.
+  - **Lima:** the directory lives in the VM under `~/.cache/workmux/private/` and is bind-mounted with `sudo mount --bind`.
+  - **Container:** the directory lives under workmux's state directory (`container/private-*`) and is bind-mounted by the runtime.
+- Global-only, like `extra_mounts`: ignored in a project's `.workmux.yaml` with a warning.
+- Off by default.
+
 ## Host command proxying
 
 The `host_commands` option lets agents inside the sandbox run specific commands on the host machine. It's useful for project toolchain commands (build tools, task runners, linters) that are available on the host but would be slow or complex to install inside the sandbox. Running builds on the host is also faster since both backends use virtualization on macOS, and filesystem I/O through mount sharing adds overhead for build-heavy workloads.

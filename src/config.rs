@@ -2493,6 +2493,14 @@ pub struct SandboxConfig {
     #[serde(default)]
     pub extra_mounts: Option<Vec<ExtraMount>>,
 
+    /// Paths (relative to the worktree root) that get a guest-private directory
+    /// bind-mounted over them (Lima and containers), so platform-specific artifacts
+    /// such as `node_modules` are not shared with the host.
+    /// Supports `*` and `**` in the parent part, e.g. `web/**/node_modules`.
+    /// Global config only.
+    #[serde(default)]
+    pub private_paths: Option<Vec<String>>,
+
     /// Custom host directory for agent config (mounted instead of the default).
     /// Supports `{agent}` placeholder, e.g. `~/sandbox-config/{agent}`.
     /// When not set, defaults to the agent's standard config directory
@@ -2579,6 +2587,10 @@ impl SandboxConfig {
 
     pub fn extra_mounts(&self) -> &[ExtraMount] {
         self.extra_mounts.as_deref().unwrap_or(&[])
+    }
+
+    pub fn private_paths(&self) -> &[String] {
+        self.private_paths.as_deref().unwrap_or(&[])
     }
 
     pub fn allow_unsandboxed_host_exec(&self) -> bool {
@@ -3275,6 +3287,10 @@ impl Config {
             .validate()
             .context("Invalid sandbox container config")?;
 
+        for entry in config.sandbox.private_paths() {
+            crate::sandbox::private_paths::validate_private_path(entry)?;
+        }
+
         Ok(config)
     }
 
@@ -3635,6 +3651,18 @@ impl Config {
                     );
                 }
                 self.sandbox.extra_mounts.clone()
+            },
+            // Security: private_paths is global-only. It runs `sudo mount
+            // --bind` in the guest, so a project config must not choose what
+            // gets mounted.
+            private_paths: {
+                if project.sandbox.private_paths.is_some() {
+                    tracing::warn!(
+                        "private_paths in project config (.workmux.yaml) is ignored -- \
+                        move it to your global config (~/.config/workmux/config.yaml)"
+                    );
+                }
+                self.sandbox.private_paths.clone()
             },
             // Security: agent_config_dir is global-only. Project config cannot
             // set it -- this prevents a malicious repo from redirecting agent
@@ -4166,6 +4194,9 @@ pub const EXAMPLE_PROJECT_CONFIG: &str = r#"# workmux project configuration
 #   enabled: false
 #   backend: lima
 #   # host_commands: ["just", "cargo", "npm"]
+#   # Global config only: guest-private dirs overlaid on these
+#   # paths (e.g. so Linux node_modules binaries don't replace the host's).
+#   # private_paths: ["node_modules", "web/**/node_modules"]
 #   # container:
 #   #   runtime: docker          # docker | podman | apple-container
 #   #   # memory: 16G            # VM memory limit (apple-container default: 16G)
@@ -6229,6 +6260,29 @@ projects: {"~/app": missing.yaml}
         let project = Config::default();
         let merged = global.merge(project);
         assert_eq!(merged.sandbox.toolchain(), ToolchainMode::Devbox);
+    }
+
+    #[test]
+    fn test_sandbox_private_paths_global_only() {
+        let global = sandbox_cfg(|s| s.private_paths = Some(vec!["a".into()]));
+        let project = sandbox_cfg(|s| s.private_paths = Some(vec!["node_modules".into()]));
+        let merged = global.merge(project);
+        assert_eq!(merged.sandbox.private_paths(), &["a".to_string()]);
+    }
+
+    #[test]
+    fn test_sandbox_private_paths_project_ignored_when_no_global() {
+        let project = sandbox_cfg(|s| s.private_paths = Some(vec!["node_modules".into()]));
+        let merged = Config::default().merge(project);
+        assert!(merged.sandbox.private_paths().is_empty());
+    }
+
+    #[test]
+    fn test_sandbox_private_paths_default_empty_and_uses_global() {
+        assert!(Config::default().sandbox.private_paths().is_empty());
+        let global = sandbox_cfg(|s| s.private_paths = Some(vec!["a".into()]));
+        let merged = global.merge(Config::default());
+        assert_eq!(merged.sandbox.private_paths(), &["a".to_string()]);
     }
 
     #[test]

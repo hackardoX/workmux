@@ -11,6 +11,7 @@ pub mod lima;
 pub mod network_proxy;
 pub(crate) mod notice;
 pub(crate) mod pi;
+pub(crate) mod private_paths;
 pub mod rpc;
 pub(crate) mod shims;
 pub(crate) mod toolchain;
